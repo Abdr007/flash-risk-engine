@@ -2,6 +2,10 @@
 
 Independent on-chain risk intelligence engine for Flash Trade perpetuals on Solana.
 
+**Live Dashboard:** [dashboard-ebon-sigma-94.vercel.app](https://dashboard-ebon-sigma-94.vercel.app)
+
+**Repository:** [github.com/Abdr007/flash-risk-engine](https://github.com/Abdr007/flash-risk-engine)
+
 ---
 
 ## Overview
@@ -238,6 +242,8 @@ npm start -- --data-report
 ```
 
 ### Dashboard
+
+**Live:** [dashboard-ebon-sigma-94.vercel.app](https://dashboard-ebon-sigma-94.vercel.app)
 
 Web-based visualization console (Next.js):
 
