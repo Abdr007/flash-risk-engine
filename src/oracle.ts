@@ -21,7 +21,7 @@ import {
   CustomOracleAccount,
   CustodyAccount,
 } from "./types";
-import { BPS_POWER, ORACLE_PRICE_SCALE, RATE_POWER } from "./constants";
+import { BPS_POWER, ORACLE_PRICE_SCALE, RATE_POWER, BORROW_RATE_PERIOD_SECS } from "./constants";
 import {
   assertOracleExponentDynamic,
   assertNonZeroDivisor,
@@ -237,7 +237,7 @@ export function getCumulativeLockFee(
   const rateAccrual = timeDelta.mul(state.currentRate);
 
   // Ceiling division: ceil(a / b) = (a + b - 1) / b
-  const divisor = new BN(3600);
+  const divisor = new BN(BORROW_RATE_PERIOD_SECS);
   const increment = rateAccrual.add(divisor.subn(1)).div(divisor);
 
   return state.cumulativeLockFee.add(increment);

@@ -65,6 +65,8 @@ async function batchedFetch<K, V>(
   delayMs: number = 200
 ): Promise<Map<K, V>> {
   const results = new Map<K, V>();
+  const MAX_LOGGED_ERRORS = 10;
+  let errorCount = 0;
 
   for (let i = 0; i < items.length; i += batchSize) {
     const batch = items.slice(i, i + batchSize);
@@ -72,16 +74,21 @@ async function batchedFetch<K, V>(
       batch.map(async (item) => {
         try {
           const result = await fetchFn(item);
-          return { item, result };
+          return { item, result, error: null as string | null };
         } catch (e: any) {
-          return { item, result: null };
+          return { item, result: null, error: e.message || String(e) };
         }
       })
     );
 
-    for (const { item, result } of batchResults) {
+    for (const { item, result, error } of batchResults) {
       if (result !== null) {
         results.set(item, result);
+      } else if (error !== null) {
+        errorCount++;
+        if (errorCount <= MAX_LOGGED_ERRORS) {
+          console.warn(`  [FETCH ERROR ${errorCount}] ${String(item)}: ${error}`);
+        }
       }
     }
 
@@ -89,6 +96,12 @@ async function batchedFetch<K, V>(
     if (i + batchSize < items.length) {
       await new Promise((r) => setTimeout(r, delayMs));
     }
+  }
+
+  if (errorCount > 0) {
+    console.warn(
+      `  Fetch summary: ${results.size} succeeded, ${errorCount} failed out of ${items.length} total`
+    );
   }
 
   return results;
@@ -220,7 +233,8 @@ export class FlashDecoder {
         address
       );
       return account as unknown as CustomOracleAccount;
-    } catch {
+    } catch (e: any) {
+      console.warn(`  [ORACLE FETCH FAILED] ${address.toBase58()}: ${e.message || String(e)}`);
       return null;
     }
   }

@@ -7,6 +7,7 @@
     "setup": "bash scripts/setup.sh",
     "start": "ts-node src/cli.ts",
     "audit": "ts-node src/cli.ts --audit",
+    "snapshot": "ts-node src/cli.ts --json dashboard/data/snapshot.json",
     "build": "tsc",
     "lint": "tsc --noEmit"
   },

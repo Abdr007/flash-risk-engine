@@ -328,6 +328,21 @@ export interface CustomOracleAccount {
 }
 
 // =============================================================================
+// Data Integrity Classification
+// =============================================================================
+
+/**
+ * Data integrity status for each position risk assessment.
+ * Positions with non-'valid' status are excluded from liquidation computation.
+ *
+ * - valid:           All inputs verified from live on-chain data
+ * - stale_oracle:    Oracle publishTime exceeds maxPriceAgeSec
+ * - incomplete_data: Missing custody, market, or oracle account
+ * - invalid_data:    Corrupted or zero oracle price, zero entry price, bad market side
+ */
+export type DataIntegrity = "valid" | "stale_oracle" | "incomplete_data" | "invalid_data";
+
+// =============================================================================
 // Enriched Types (used by the risk engine)
 // =============================================================================
 
@@ -361,4 +376,5 @@ export interface PositionRisk {
   distanceToLiqPct: number; // percentage price move to liquidation
   liquidationPrice: BN;
   marketAddress: PublicKey;
+  dataIntegrity: DataIntegrity;
 }

@@ -28,9 +28,10 @@ import {
   CustomOracleAccount,
   EnrichedPosition,
   PositionRisk,
+  DataIntegrity,
   Side,
 } from "./types";
-import { BPS_POWER, RATE_POWER } from "./constants";
+import { BPS_POWER, RATE_POWER, USD_DECIMALS, ORACLE_EXPONENT_SCALE } from "./constants";
 import {
   getOraclePriceRange,
   computeExitPrice,
@@ -57,25 +58,40 @@ const ZERO = new BN(0);
  *
  * Formula:
  *   usd = amount × price / 10^(tokenDecimals + |oracleExponent| - usdDecimals)
- *       = amount × price / 10^(tokenDecimals + 3)
  *
  * Precision:
  *   Input:  amount in native token units (10^tokenDecimals), price in ORACLE_PRICE_SCALE (10^9)
  *   Output: USD in USD_DECIMALS (10^6)
  *
- * The "+3" magic number derives from:
- *   |ORACLE_EXPONENT_SCALE| - USD_DECIMALS = 9 - 6 = 3
+ * The exponent adjustment is computed dynamically:
+ *   adjustment = |oracleExponent| - USD_DECIMALS
+ *   For standard Flash Trade oracles (exponent = -9): adjustment = 9 - 6 = 3
  *
  * Assumptions:
- *   - Oracle exponent is always -9 (ORACLE_EXPONENT_SCALE). Dynamic exponents
- *     from on-chain oracle accounts are normalized before reaching this function.
  *   - amount and price are non-negative.
+ *   - oracleExponent is negative (standard for financial oracles).
  *
  * PRODUCTION DIVERGENCE: None expected — this is a pure unit conversion.
  */
-function tokenAmountToUsd(amount: BN, tokenDecimals: number, oraclePrice: BN): BN {
-  if (amount.isZero() || oraclePrice.isZero()) return ZERO;
-  const scaleFactor = new BN(10).pow(new BN(tokenDecimals + 3));
+export function tokenAmountToUsd(
+  amount: BN,
+  tokenDecimals: number,
+  oraclePrice: BN,
+  oracleExponent: number
+): BN {
+  if (amount.isZero()) return ZERO;
+  if (oraclePrice.isZero()) {
+    throw new Error(
+      `tokenAmountToUsd: oracle price is zero. Cannot convert token amount to USD without a verified price.`
+    );
+  }
+  const exponentAdjustment = Math.abs(oracleExponent) - USD_DECIMALS;
+  if (exponentAdjustment < 0) {
+    // Oracle exponent magnitude is less than USD_DECIMALS — multiply instead of divide
+    const scaleFactor = new BN(10).pow(new BN(tokenDecimals - exponentAdjustment));
+    return amount.mul(oraclePrice).div(scaleFactor);
+  }
+  const scaleFactor = new BN(10).pow(new BN(tokenDecimals + exponentAdjustment));
   return amount.mul(oraclePrice).div(scaleFactor);
 }
 
@@ -131,7 +147,9 @@ export function computePnl(
   exitPrice: BN
 ): { profitUsd: BN; lossUsd: BN } {
   if (entryPrice.isZero()) {
-    return { profitUsd: ZERO, lossUsd: ZERO };
+    throw new Error(
+      `computePnl: entry price is zero. Position has corrupted on-chain data — cannot compute PnL.`
+    );
   }
 
   let priceDiffProfit: BN;
@@ -423,15 +441,41 @@ export function assessPositionRisk(
 ): PositionRisk {
   const side = resolveSide(market.side);
   if (side === "none") {
-    // Invalid market side — return zero-risk placeholder
-    return createZeroRisk(posAddress, position);
+    throw new Error(
+      `assessPositionRisk: market ${position.market.toBase58()} has invalid side 'none'. ` +
+      `Cannot compute risk for position ${posAddress.toBase58()}.`
+    );
   }
 
   try {
   const curtime = Math.floor(Date.now() / 1000);
 
-  // ─── Step 1: Oracle Price Range ───────────────────────────────────
+  // ─── Step 0: Oracle Staleness Check ───────────────────────────────
+  // STRICT REAL-DATA MODE: stale oracle → exclude from liquidation
   const priceRange = getOraclePriceRange(targetOracle, targetCustody.oracle);
+  const collateralPriceRange = getOraclePriceRange(collateralOracle, collateralCustody.oracle);
+
+  let dataIntegrity: DataIntegrity = "valid";
+
+  if (priceRange.isStale || collateralPriceRange.isStale) {
+    dataIntegrity = "stale_oracle";
+  }
+
+  // ─── Step 1: Validate Oracle Prices ───────────────────────────────
+  // STRICT: No fallback to entry price. Zero oracle = invalid data.
+  if (priceRange.minPrice.isZero() && priceRange.maxPrice.isZero()) {
+    throw new Error(
+      `Target oracle returned zero price for custody ${targetCustody.mint.toBase58()}. ` +
+      `Oracle may be stale or unavailable. Position ${posAddress.toBase58()}.`
+    );
+  }
+
+  if (collateralPriceRange.minPrice.isZero() && collateralPriceRange.maxPrice.isZero()) {
+    throw new Error(
+      `Collateral oracle returned zero price for custody ${collateralCustody.mint.toBase58()}. ` +
+      `Cannot compute locked value. Oracle may be stale or unavailable.`
+    );
+  }
 
   // ─── Step 2: Pessimistic Exit Price ───────────────────────────────
   const exitPrice = computeExitPrice(
@@ -443,30 +487,20 @@ export function assessPositionRisk(
   );
 
   // ─── Step 2b: Entry Price & Current Oracle Price ──────────────────
+  // STRICT: currentPrice is ALWAYS from live oracle. No entryPrice fallback.
   const entryPrice = position.entryPrice.price;
-  const currentPrice = priceRange.minPrice.gt(ZERO)
-    ? priceRange.minPrice.add(priceRange.maxPrice).divn(2) // midpoint
-    : entryPrice;
+  const currentPrice = priceRange.minPrice.add(priceRange.maxPrice).divn(2);
 
   // ─── Step 2c: Locked Value in USD (for profit cap) ─────────────────
-  // locked_amount is in COLLATERAL token units with locked_decimals precision.
-  // Source: flash-compute/src/lib.rs → get_pool_token_prices:
-  //   custody_prices[collateral_custody_id]
-  //       .get_asset_amount_usd(position.locked_amount, position.locked_decimals)
-  const collateralPriceRange = getOraclePriceRange(collateralOracle, collateralCustody.oracle);
-  const collateralPrice = collateralPriceRange.minPrice.gt(ZERO)
-    ? collateralPriceRange.minPrice.add(collateralPriceRange.maxPrice).divn(2)
-    : new BN(1_000_000_000); // fallback $1.00 for stablecoins (exponent -9)
+  const collateralPrice = collateralPriceRange.minPrice.add(collateralPriceRange.maxPrice).divn(2);
   const lockedValueUsd = tokenAmountToUsd(
     position.lockedAmount,
     position.lockedDecimals,
-    collateralPrice
+    collateralPrice,
+    collateralOracle.expo
   );
 
   // ─── Step 3: Lock Fee (Borrow Interest) ───────────────────────────
-  // Source: flash-sdk-rust/states.rs → Custody::get_lock_fee_usd
-  //   Uses position.locked_usd directly. Returns 0 when locked_usd == 0.
-  // Source: flash-compute/lib.rs → get_liquidation_price also calls get_lock_fee_usd.
   const cumulativeNow = getCumulativeLockFee(collateralCustody, curtime);
   const interestUsd = computeLockFeeUsd(
     cumulativeNow,
@@ -490,7 +524,6 @@ export function assessPositionRisk(
   const totalProfitUsd = rawProfit;
 
   // Cap profit at locked amount value
-  // Source: pool.rs → get_pnl_usd caps profit_usd at locked_amount in USD
   const cappedProfit = BN.min(totalProfitUsd, lockedValueUsd);
 
   // Net PnL
@@ -514,10 +547,11 @@ export function assessPositionRisk(
   const currentLeverage = computeLeverage(position.sizeUsd, currentMarginUsd);
 
   // ─── Step 7: Liquidation Check ────────────────────────────────────
-  // Source: pool.rs → check_leverage + liquidate.rs
-  // max_leverage comes from the TARGET custody's pricing params
+  // STRICT: Do NOT compute liquidation on stale oracle data
   const maxLeverage = targetCustody.pricing.maxLeverage;
-  const liquidatable = isLiquidatable(currentLeverage, maxLeverage);
+  const liquidatable = dataIntegrity === "valid"
+    ? isLiquidatable(currentLeverage, maxLeverage)
+    : false;
 
   // ─── Step 8: Liquidation Price & Distance ─────────────────────────
   const liquidationPrice = computeLiquidationPrice(
@@ -551,6 +585,7 @@ export function assessPositionRisk(
     distanceToLiqPct,
     liquidationPrice,
     marketAddress: position.market,
+    dataIntegrity,
   };
   } catch (e: any) {
     throw new Error(
@@ -558,30 +593,4 @@ export function assessPositionRisk(
       `(${side} ${position.sizeUsd.toString()} sizeUsd): ${e.message}`
     );
   }
-}
-
-function createZeroRisk(
-  address: PublicKey,
-  position: PositionAccount
-): PositionRisk {
-  return {
-    address,
-    owner: position.owner,
-    side: "long",
-    sizeUsd: ZERO,
-    collateralUsd: ZERO,
-    entryPrice: ZERO,
-    currentPrice: ZERO,
-    exitPrice: ZERO,
-    profitUsd: ZERO,
-    lossUsd: ZERO,
-    interestUsd: ZERO,
-    currentMarginUsd: ZERO,
-    currentLeverage: ZERO,
-    maxLeverage: 0,
-    isLiquidatable: false,
-    distanceToLiqPct: Infinity,
-    liquidationPrice: ZERO,
-    marketAddress: position.market,
-  };
 }

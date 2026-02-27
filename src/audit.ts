@@ -17,6 +17,7 @@ import {
   computeLeverage,
   computeLiquidationPrice,
   isLiquidatable,
+  tokenAmountToUsd,
 } from "./risk-engine";
 import {
   getOraclePriceRange,
@@ -280,6 +281,7 @@ async function main() {
   let highestTargetCustody: CustodyAccount | null = null;
   let highestCollateralCustody: CustodyAccount | null = null;
   let highestOracle: CustomOracleAccount | null = null;
+  let highestCollateralOracle: CustomOracleAccount | null = null;
   let highestAddress: PublicKey | null = null;
 
   for (const { address, account: pos } of positions) {
@@ -304,11 +306,12 @@ async function main() {
       highestTargetCustody = tc;
       highestCollateralCustody = cc;
       highestOracle = oracle;
+      highestCollateralOracle = collateralOracle;
       highestAddress = address;
     }
   }
 
-  if (!highestPos || !highestMarket || !highestTargetCustody || !highestCollateralCustody || !highestOracle || !highestRisk || !highestAddress) {
+  if (!highestPos || !highestMarket || !highestTargetCustody || !highestCollateralCustody || !highestOracle || !highestCollateralOracle || !highestRisk || !highestAddress) {
     console.log("  No positions found to audit!");
     return;
   }
@@ -474,12 +477,24 @@ async function main() {
   console.log(`  --- Step 6: Net PnL with Fees ---`);
   const totalLoss = rawLoss.add(interestUsd).add(closeFeeUsd);
   const totalProfit = rawProfit;
-  const cappedProfit = BN.min(totalProfit, highestPos.lockedUsd);
+
+  // Compute locked value via live oracle repricing (matches risk-engine.ts)
+  const collateralPriceRange = getOraclePriceRange(highestCollateralOracle!, highestCollateralCustody.oracle);
+  const collateralPrice = collateralPriceRange.minPrice.add(collateralPriceRange.maxPrice).divn(2);
+  const lockedValueUsd = tokenAmountToUsd(
+    highestPos.lockedAmount,
+    highestPos.lockedDecimals,
+    collateralPrice,
+    highestCollateralOracle!.expo
+  );
+  const cappedProfit = BN.min(totalProfit, lockedValueUsd);
   console.log(`    total_loss  = raw_loss + interest + close_fee`);
   console.log(`                = ${bn(rawLoss)} + ${bn(interestUsd)} + ${bn(closeFeeUsd)}`);
   console.log(`                = ${bn(totalLoss)} ($${usd(totalLoss)})`);
   console.log(`    total_profit = ${bn(totalProfit)} ($${usd(totalProfit)})`);
-  console.log(`    capped_profit = min(profit, locked_usd) = min(${bn(totalProfit)}, ${bn(highestPos.lockedUsd)}) = ${bn(cappedProfit)}`);
+  console.log(`    locked_value_usd (oracle repriced) = ${bn(lockedValueUsd)} ($${usd(lockedValueUsd)})`);
+  console.log(`    locked_usd (stored, for comparison) = ${bn(highestPos.lockedUsd)} ($${usd(highestPos.lockedUsd)})`);
+  console.log(`    capped_profit = min(profit, locked_value_usd) = min(${bn(totalProfit)}, ${bn(lockedValueUsd)}) = ${bn(cappedProfit)}`);
 
   let finalProfit: BN, finalLoss: BN;
   if (cappedProfit.gt(totalLoss)) {

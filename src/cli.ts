@@ -26,7 +26,13 @@ import { FlashDecoder } from "./decoder";
 import {
   assessPositionRisk,
   resolveSide,
+  tokenAmountToUsd,
 } from "./risk-engine";
+import {
+  getOraclePriceRange,
+  getCumulativeLockFee,
+  computeLockFeeUsd,
+} from "./oracle";
 import {
   computeRiskSummary,
   buildLiquidationDensity,
@@ -40,6 +46,7 @@ import {
   UtilizationInfo,
 } from "./metrics";
 import { FlashSubscriber } from "./subscriber";
+import { generateSnapshot } from "./snapshot-service";
 import {
   PROGRAM_ID,
   BPS_POWER,
@@ -64,11 +71,21 @@ import {
 // CLI Argument Parsing
 // =============================================================================
 
-function parseArgs(): { rpcUrl: string; subscribe: boolean; audit: boolean } {
+function parseArgs(): {
+  rpcUrl: string;
+  subscribe: boolean;
+  audit: boolean;
+  trace: string | null;
+  dataReport: boolean;
+  json: string | null;
+} {
   const args = process.argv.slice(2);
   let rpcUrl = process.env.RPC_URL || "https://api.mainnet-beta.solana.com";
   let subscribe = false;
   let audit = false;
+  let trace: string | null = null;
+  let dataReport = false;
+  let json: string | null = null;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--rpc" && args[i + 1]) {
@@ -81,9 +98,24 @@ function parseArgs(): { rpcUrl: string; subscribe: boolean; audit: boolean } {
     if (args[i] === "--audit") {
       audit = true;
     }
+    if (args[i] === "--trace") {
+      if (args[i + 1] && !args[i + 1].startsWith("--")) {
+        trace = args[i + 1];
+        i++;
+      } else {
+        trace = "__auto__";
+      }
+    }
+    if (args[i] === "--data-report") {
+      dataReport = true;
+    }
+    if (args[i] === "--json") {
+      json = args[i + 1] || "dashboard/data/snapshot.json";
+      if (args[i + 1] && !args[i + 1].startsWith("--")) i++;
+    }
   }
 
-  return { rpcUrl, subscribe, audit };
+  return { rpcUrl, subscribe, audit, trace, dataReport, json };
 }
 
 // =============================================================================
@@ -319,6 +351,7 @@ async function runAuditMode(
     const maxLevHuman = `${r.maxLeverage / BPS_POWER.toNumber()}x`;
 
     console.log(`  Position:     ${r.address.toBase58()}`);
+    console.log(`  Data:         ${r.dataIntegrity}`);
     console.log(`  Side:         ${r.side}`);
     console.log(`  size_usd:     ${triple(sizeRaw, sizeScaled, sizeHuman)}`);
     console.log(`  margin_usd:   ${triple(marginRaw, marginScaled, marginHuman)}`);
@@ -420,7 +453,7 @@ function runSanityChecks(
     const symbol = getCustodySymbol(custody);
     const locked = custody.assets.locked;
     const owned = custody.assets.owned;
-    const expected = (locked.toNumber() / owned.toNumber()) * 100;
+    const expected = locked.mul(new BN(10000)).div(owned).toNumber() / 100;
     const info = computeUtilization(addr, custody, symbol);
 
     if (Math.abs(expected - info.utilization) > 0.01) {
@@ -494,7 +527,7 @@ function printLiveSnapshot(
     if (custody.isStable || custody.isVirtual) continue;
     if (custody.assets.owned.isZero()) continue;
 
-    const util = (custody.assets.locked.toNumber() / custody.assets.owned.toNumber()) * 100;
+    const util = custody.assets.locked.mul(new BN(10000)).div(custody.assets.owned).toNumber() / 100;
     if (util > highestUtil) {
       highestUtil = util;
       highestUtilName = getCustodySymbol(custody);
@@ -538,8 +571,164 @@ function printLiveSnapshot(
 // Main Engine
 // =============================================================================
 
+// =============================================================================
+// Data Report
+// =============================================================================
+
+interface DataReportStats {
+  programId: string;
+  rpcUrl: string;
+  timestamp: string;
+  rpcCallsEstimate: number;
+  poolsFetched: number;
+  poolsFailed: number;
+  custodiesFetched: number;
+  custodiesFailed: number;
+  marketsFetched: number;
+  marketsFailed: number;
+  oraclesFetched: number;
+  oraclesFailed: number;
+  positionsFetched: number;
+  positionsAssessed: number;
+  positionsSkipped: number;
+  skipReasons: Record<string, number>;
+  staleOracles: number;
+  dataIntegrityCounts: Record<string, number>;
+  decodedPct: number;
+}
+
+function printDataReport(stats: DataReportStats): void {
+  printHeader("DATA SOURCE REPORT");
+  console.log(`  Program ID:               ${stats.programId}`);
+  console.log(`  RPC Endpoint:             ${stats.rpcUrl}`);
+  console.log(`  Timestamp:                ${stats.timestamp}`);
+  console.log(`  RPC Calls (estimate):     ${stats.rpcCallsEstimate}`);
+  console.log(`  Pools:                    ${stats.poolsFetched} fetched, ${stats.poolsFailed} failed`);
+  console.log(`  Custodies:                ${stats.custodiesFetched} fetched, ${stats.custodiesFailed} failed`);
+  console.log(`  Markets:                  ${stats.marketsFetched} fetched, ${stats.marketsFailed} failed`);
+  console.log(`  Oracles:                  ${stats.oraclesFetched} fetched, ${stats.oraclesFailed} failed`);
+  console.log(`  Positions:                ${stats.positionsFetched} total, ${stats.positionsAssessed} assessed`);
+  console.log(`  Stale Oracles:            ${stats.staleOracles}`);
+  console.log(`  Decode Success Rate:      ${stats.decodedPct.toFixed(1)}%`);
+  printSection("Skip Reasons");
+  for (const [reason, count] of Object.entries(stats.skipReasons)) {
+    console.log(`    ${reason.padEnd(30)} ${count}`);
+  }
+  printSection("Data Integrity Classification");
+  for (const [status, count] of Object.entries(stats.dataIntegrityCounts)) {
+    console.log(`    ${status.padEnd(30)} ${count}`);
+  }
+  console.log("");
+}
+
+// =============================================================================
+// Trace Mode
+// =============================================================================
+
+function printPositionTrace(
+  address: PublicKey,
+  pos: any,
+  market: any,
+  targetCustody: CustodyAccount,
+  collateralCustody: CustodyAccount,
+  targetOracle: CustomOracleAccount,
+  collateralOracle: CustomOracleAccount,
+  risk: PositionRisk
+): void {
+  const curtime = Math.floor(Date.now() / 1000);
+  const side = resolveSide(market.side);
+
+  printHeader(`POSITION TRACE — ${address.toBase58()}`);
+
+  // Raw decoded values
+  printSection("Raw Decoded Position Fields");
+  console.log(`  owner:                    ${pos.owner.toBase58()}`);
+  console.log(`  market:                   ${pos.market.toBase58()}`);
+  console.log(`  side (from market):       ${side}`);
+  console.log(`  size_usd (raw):           ${pos.sizeUsd.toString()}`);
+  console.log(`  size_usd (human):         ${formatUsd(pos.sizeUsd)}`);
+  console.log(`  collateral_usd (raw):     ${pos.collateralUsd.toString()}`);
+  console.log(`  locked_amount (raw):      ${pos.lockedAmount.toString()}`);
+  console.log(`  locked_decimals:          ${pos.lockedDecimals}`);
+  console.log(`  locked_usd (raw):         ${pos.lockedUsd.toString()}`);
+  console.log(`  entry_price.price (raw):  ${pos.entryPrice.price.toString()}`);
+  console.log(`  entry_price.exponent:     ${pos.entryPrice.exponent}`);
+  console.log(`  cumul_snapshot (raw):     ${pos.cumulativeLockFeeSnapshot.toString()}`);
+  console.log(`  open_time:                ${pos.openTime.toString()}`);
+  console.log(`  degen_size_usd (raw):     ${pos.degenSizeUsd.toString()}`);
+  console.log(`  unsettled_value_usd:      ${pos.unsettledValueUsd.toString()}`);
+  console.log(`  unsettled_fees_usd:       ${pos.unsettledFeesUsd.toString()}`);
+
+  // Oracle raw values
+  printSection("Target Oracle (Raw)");
+  console.log(`  address:                  ${targetCustody.oracle.intOracleAccount.toBase58()}`);
+  console.log(`  price (raw):              ${targetOracle.price.toString()}`);
+  console.log(`  expo:                     ${targetOracle.expo}`);
+  console.log(`  conf (raw):               ${targetOracle.conf.toString()}`);
+  console.log(`  ema (raw):                ${targetOracle.ema.toString()}`);
+  console.log(`  publishTime:              ${targetOracle.publishTime.toString()}`);
+  console.log(`  staleness (sec):          ${curtime - targetOracle.publishTime.toNumber()}`);
+  console.log(`  maxPriceAgeSec:           ${targetCustody.oracle.maxPriceAgeSec}`);
+
+  printSection("Collateral Oracle (Raw)");
+  console.log(`  address:                  ${collateralCustody.oracle.intOracleAccount.toBase58()}`);
+  console.log(`  price (raw):              ${collateralOracle.price.toString()}`);
+  console.log(`  expo:                     ${collateralOracle.expo}`);
+  console.log(`  publishTime:              ${collateralOracle.publishTime.toString()}`);
+  console.log(`  staleness (sec):          ${curtime - collateralOracle.publishTime.toNumber()}`);
+
+  // Custody params
+  printSection("Target Custody Params");
+  console.log(`  max_leverage (raw BPS):   ${targetCustody.pricing.maxLeverage}`);
+  console.log(`  max_leverage (human):     ${targetCustody.pricing.maxLeverage / BPS_POWER.toNumber()}x`);
+  console.log(`  close_fee (raw):          ${targetCustody.fees.closePosition.toString()}`);
+  console.log(`  trade_spread_min:         ${targetCustody.pricing.tradeSpreadMin.toString()}`);
+  console.log(`  trade_spread_max:         ${targetCustody.pricing.tradeSpreadMax.toString()}`);
+
+  // Borrow state
+  printSection("Collateral Custody Borrow State");
+  const bs = collateralCustody.borrowRateState;
+  console.log(`  current_rate (raw):       ${bs.currentRate.toString()}`);
+  console.log(`  cumul_lock_fee (global):  ${bs.cumulativeLockFee.toString()}`);
+  console.log(`  last_update:              ${bs.lastUpdate.toString()}`);
+
+  // Computed values
+  printSection("Computed Values");
+  console.log(`  data_integrity:           ${risk.dataIntegrity}`);
+  console.log(`  exit_price (raw):         ${risk.exitPrice.toString()}`);
+  console.log(`  current_price (raw):      ${risk.currentPrice.toString()}`);
+  console.log(`  profit_usd:               ${risk.profitUsd.toString()} (${formatUsd(risk.profitUsd)})`);
+  console.log(`  loss_usd:                 ${risk.lossUsd.toString()} (${formatUsd(risk.lossUsd)})`);
+  console.log(`  interest_usd:             ${risk.interestUsd.toString()} (${formatUsd(risk.interestUsd)})`);
+  console.log(`  margin_usd:               ${risk.currentMarginUsd.toString()} (${formatUsd(risk.currentMarginUsd)})`);
+  console.log(`  leverage (raw BPS):       ${risk.currentLeverage.toString()}`);
+  console.log(`  leverage (human):         ${formatLeverage(risk.currentLeverage)}`);
+  console.log(`  max_leverage (raw BPS):   ${risk.maxLeverage}`);
+  console.log(`  liquidatable:             ${risk.isLiquidatable}`);
+  console.log(`  liquidation_price (raw):  ${risk.liquidationPrice.toString()}`);
+  console.log(`  dist_to_liq_pct:          ${risk.distanceToLiqPct.toFixed(4)}%`);
+  console.log("");
+}
+
+// =============================================================================
+// Main Engine
+// =============================================================================
+
 async function main(): Promise<void> {
-  const { rpcUrl, subscribe, audit } = parseArgs();
+  const { rpcUrl, subscribe, audit, trace, dataReport, json } = parseArgs();
+
+  // JSON snapshot mode — run engine, write JSON, exit
+  if (json) {
+    console.log("  Generating JSON snapshot...");
+    const snapshot = await generateSnapshot(rpcUrl);
+    const outputPath = require("path").resolve(json);
+    require("fs").mkdirSync(require("path").dirname(outputPath), { recursive: true });
+    require("fs").writeFileSync(outputPath, JSON.stringify(snapshot, null, 2));
+    console.log(`  Snapshot written to ${outputPath}`);
+    console.log(`  Positions: ${(snapshot as any).summary.totalPositions}`);
+    console.log(`  Duration: ${(snapshot as any).meta.durationMs}ms`);
+    return;
+  }
 
   printHeader("FLASH TRADE RISK INTELLIGENCE ENGINE");
   console.log("  Protocol-accurate. On-chain verified. No assumptions.");
@@ -678,45 +867,64 @@ async function main(): Promise<void> {
   const positions = await decoder.fetchAllPositions();
   console.log(`  Positions loaded: ${positions.length}`);
 
-  // Assess risk for each position
+  // Assess risk for each position with full account existence tracking
   const risks: PositionRisk[] = [];
-  let skipped = 0;
+  let riskErrors = 0;
+  const MAX_LOGGED_RISK_ERRORS = 10;
+  const skipReasons: Record<string, number> = {
+    zero_size: 0,
+    missing_market: 0,
+    invalid_side: 0,
+    missing_custody: 0,
+    missing_oracle: 0,
+    computation_error: 0,
+  };
+  const dataIntegrityCounts: Record<string, number> = {
+    valid: 0,
+    stale_oracle: 0,
+  };
+  let staleOracleCount = 0;
+  let traceTarget: PositionRisk | null = null;
+  let tracePos: any = null;
+  let traceMarket: any = null;
+  let traceTargetCustody: CustodyAccount | null = null;
+  let traceCollateralCustody: CustodyAccount | null = null;
+  let traceTargetOracle: CustomOracleAccount | null = null;
+  let traceCollateralOracle: CustomOracleAccount | null = null;
 
   for (const { address, account: pos } of positions) {
-    // Skip inactive/zero positions
     if (pos.sizeUsd.isZero()) {
-      skipped++;
+      skipReasons.zero_size++;
       continue;
     }
 
-    // Resolve market
     const market = markets.get(pos.market.toBase58());
     if (!market) {
-      skipped++;
+      skipReasons.missing_market++;
       continue;
     }
 
     const side = resolveSide(market.side);
     if (side === "none") {
-      skipped++;
+      skipReasons.invalid_side++;
       continue;
     }
 
-    // Resolve custodies
     const targetCustody = custodies.get(market.targetCustody.toBase58());
     const collateralCustody = custodies.get(market.collateralCustody.toBase58());
     if (!targetCustody || !collateralCustody) {
-      skipped++;
+      skipReasons.missing_custody++;
+      console.warn(`  [INCOMPLETE_DATA] Position ${address.toBase58()}: missing custody (target=${!!targetCustody}, collateral=${!!collateralCustody})`);
       continue;
     }
 
-    // Resolve oracles (target + collateral)
     const targetOracleAddr = targetCustody.oracle.intOracleAccount.toBase58();
     const targetOracle = oracles.get(targetOracleAddr);
     const collateralOracleAddr = collateralCustody.oracle.intOracleAccount.toBase58();
     const collateralOracle = oracles.get(collateralOracleAddr);
     if (!targetOracle || !collateralOracle) {
-      skipped++;
+      skipReasons.missing_oracle++;
+      console.warn(`  [INCOMPLETE_DATA] Position ${address.toBase58()}: missing oracle (target=${!!targetOracle}, collateral=${!!collateralOracle})`);
       continue;
     }
 
@@ -731,12 +939,40 @@ async function main(): Promise<void> {
         collateralOracle
       );
       risks.push(risk);
+
+      // Track data integrity
+      dataIntegrityCounts[risk.dataIntegrity] = (dataIntegrityCounts[risk.dataIntegrity] || 0) + 1;
+      if (risk.dataIntegrity === "stale_oracle") {
+        staleOracleCount++;
+      }
+
+      // Capture trace target
+      if (trace && address.toBase58() === trace) {
+        traceTarget = risk;
+        tracePos = pos;
+        traceMarket = market;
+        traceTargetCustody = targetCustody;
+        traceCollateralCustody = collateralCustody;
+        traceTargetOracle = targetOracle;
+        traceCollateralOracle = collateralOracle;
+      }
     } catch (e: any) {
-      skipped++;
+      riskErrors++;
+      skipReasons.computation_error++;
+      if (riskErrors <= MAX_LOGGED_RISK_ERRORS) {
+        console.warn(`  [RISK ERROR ${riskErrors}] ${address.toBase58()}: ${e.message}`);
+      }
     }
   }
 
-  console.log(`  Assessed: ${risks.length} positions (${skipped} skipped)`);
+  if (riskErrors > MAX_LOGGED_RISK_ERRORS) {
+    console.warn(`  ... and ${riskErrors - MAX_LOGGED_RISK_ERRORS} more risk assessment errors`);
+  }
+  const totalSkipped = Object.values(skipReasons).reduce((a, b) => a + b, 0);
+  console.log(`  Assessed: ${risks.length} positions (${totalSkipped} skipped, ${riskErrors} errors)`);
+  if (staleOracleCount > 0) {
+    console.log(`  Stale oracles: ${staleOracleCount} positions excluded from liquidation computation`);
+  }
 
   // Compute summary
   const summary = computeRiskSummary(risks);
@@ -891,6 +1127,81 @@ async function main(): Promise<void> {
 
     // Prevent exit
     await new Promise(() => {});
+  }
+
+  // ╔══════════════════════════════════════════════════════════════════════════╗
+  // ║ Trace Mode                                                              ║
+  // ╚══════════════════════════════════════════════════════════════════════════╝
+
+  if (trace) {
+    if (trace !== "__auto__" && traceTarget && tracePos && traceMarket && traceTargetCustody && traceCollateralCustody && traceTargetOracle && traceCollateralOracle) {
+      printPositionTrace(
+        traceTarget.address, tracePos, traceMarket,
+        traceTargetCustody, traceCollateralCustody,
+        traceTargetOracle, traceCollateralOracle,
+        traceTarget
+      );
+    } else {
+      // Auto-select highest leverage position for trace
+      let bestRisk: PositionRisk | null = null;
+      let bestLev = new BN(0);
+      for (const r of risks) {
+        if (r.currentLeverage.gt(bestLev)) {
+          bestLev = r.currentLeverage;
+          bestRisk = r;
+        }
+      }
+      if (bestRisk) {
+        if (trace !== "__auto__") {
+          console.log(`\n  Trace target ${trace} not found. Tracing highest leverage position instead.`);
+        } else {
+          console.log(`\n  Auto-selecting highest leverage position for trace.`);
+        }
+        for (const { address, account: pos } of positions) {
+          if (address.toBase58() === bestRisk.address.toBase58()) {
+            const market = markets.get(pos.market.toBase58())!;
+            const tc = custodies.get(market.targetCustody.toBase58())!;
+            const cc = custodies.get(market.collateralCustody.toBase58())!;
+            const to = oracles.get(tc.oracle.intOracleAccount.toBase58())!;
+            const co = oracles.get(cc.oracle.intOracleAccount.toBase58())!;
+            printPositionTrace(address, pos, market, tc, cc, to, co, bestRisk);
+            break;
+          }
+        }
+      } else {
+        console.log(`\n  No positions available for trace.`);
+      }
+    }
+  }
+
+  // ╔══════════════════════════════════════════════════════════════════════════╗
+  // ║ Data Report                                                             ║
+  // ╚══════════════════════════════════════════════════════════════════════════╝
+
+  if (dataReport) {
+    const totalAccounts = allCustodyAddrs.length + allMarketAddrs.length + oracleAddresses.length + positions.length;
+    const successAccounts = custodies.size + markets.size + oracles.size + positions.length;
+    printDataReport({
+      programId: PROGRAM_ID.toBase58(),
+      rpcUrl,
+      timestamp: new Date().toISOString(),
+      rpcCallsEstimate: MAINNET_POOLS.length + Math.ceil(allCustodyAddrs.length / 4) + Math.ceil(allMarketAddrs.length / 4) + Math.ceil(oracleAddresses.length / 4) + 1,
+      poolsFetched: pools.size,
+      poolsFailed: MAINNET_POOLS.length - pools.size,
+      custodiesFetched: custodies.size,
+      custodiesFailed: allCustodyAddrs.length - custodies.size,
+      marketsFetched: markets.size,
+      marketsFailed: allMarketAddrs.length - markets.size,
+      oraclesFetched: oracles.size,
+      oraclesFailed: oracleAddresses.length - oracles.size,
+      positionsFetched: positions.length,
+      positionsAssessed: risks.length,
+      positionsSkipped: totalSkipped,
+      skipReasons,
+      staleOracles: staleOracleCount,
+      dataIntegrityCounts,
+      decodedPct: totalAccounts > 0 ? (successAccounts / totalAccounts) * 100 : 0,
+    });
   }
 
   // ╔══════════════════════════════════════════════════════════════════════════╗

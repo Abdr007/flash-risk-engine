@@ -38,6 +38,10 @@ export function formatUsd(amount: BN): string {
 
 /** Convert leverage in BPS (10^4) to human-readable "Xx". */
 export function formatLeverage(leverageBps: BN): string {
+  // MAX_SAFE_INTEGER is used as a sentinel for zero-margin (infinite leverage) positions
+  if (leverageBps.eq(new BN(Number.MAX_SAFE_INTEGER))) {
+    return "∞x";
+  }
   const x = leverageBps.toNumber() / BPS_POWER.toNumber();
   return `${x.toFixed(2)}x`;
 }
@@ -66,7 +70,7 @@ export function buildLiquidationDensity(
     { label: "1-2%", maxDistancePct: 2.0 },
     { label: "2-5%", maxDistancePct: 5.0 },
     { label: "5-10%", maxDistancePct: 10.0 },
-    { label: "> 10%", maxDistancePct: Infinity },
+    { label: "> 10%", maxDistancePct: Number.MAX_VALUE },
   ];
 
   const buckets: LiquidationBucket[] = bucketDefs.map((d) => ({
@@ -79,9 +83,12 @@ export function buildLiquidationDensity(
     if (risk.sizeUsd.isZero()) continue;
     const dist = risk.distanceToLiqPct;
 
+    // Treat Infinity and NaN as very large (but less than MAX_VALUE) for bucketing
+    const normalizedDist = (!isFinite(dist) || isNaN(dist)) ? 1e15 : dist;
+
     let prevMax = 0;
     for (const bucket of buckets) {
-      if (dist >= prevMax && dist < bucket.maxDistancePct) {
+      if (normalizedDist >= prevMax && normalizedDist < bucket.maxDistancePct) {
         bucket.positionCount++;
         bucket.totalExposureUsd = bucket.totalExposureUsd.add(risk.sizeUsd);
         break;
@@ -133,13 +140,14 @@ export function buildLeverageDistribution(
   risks: PositionRisk[]
 ): LeverageBucket[] {
   const bucketDefs = [
+    { label: "< 1x", minLeverage: 0, maxLeverage: 1 },
     { label: "1-2x", minLeverage: 1, maxLeverage: 2 },
     { label: "2-5x", minLeverage: 2, maxLeverage: 5 },
     { label: "5-8x", minLeverage: 5, maxLeverage: 8 },
     { label: "8-12x", minLeverage: 8, maxLeverage: 12 },
     { label: "12-20x", minLeverage: 12, maxLeverage: 20 },
     { label: "20-50x", minLeverage: 20, maxLeverage: 50 },
-    { label: "50x+", minLeverage: 50, maxLeverage: Infinity },
+    { label: "50x+", minLeverage: 50, maxLeverage: Number.MAX_VALUE },
   ];
 
   const buckets: LeverageBucket[] = bucketDefs.map((d) => ({
@@ -150,6 +158,7 @@ export function buildLeverageDistribution(
 
   for (const risk of risks) {
     if (risk.sizeUsd.isZero()) continue;
+    // Safe: leverage BPS values fit in Number. Sentinel MAX_SAFE_INTEGER maps to very high x.
     const leverageX = risk.currentLeverage.toNumber() / BPS_POWER.toNumber();
 
     for (const bucket of buckets) {
@@ -210,17 +219,16 @@ export function computeUtilization(
 
   let utilization = 0;
   if (!owned.isZero()) {
-    // utilization as percentage
+    // Safe BN division: locked * 10000 / owned gives basis points, then / 100 for %
     utilization =
-      (locked.toNumber() / owned.toNumber()) * 100;
+      locked.mul(new BN(10000)).div(owned).toNumber() / 100;
   }
 
   const optimalUtil =
-    (custody.borrowRate.optimalUtilization.toNumber() / RATE_POWER.toNumber()) *
-    100;
+    custody.borrowRate.optimalUtilization.mul(new BN(10000)).div(RATE_POWER).toNumber() / 100;
 
   const currentRate =
-    (custody.borrowRateState.currentRate.toNumber() / RATE_POWER.toNumber()) *
+    custody.borrowRateState.currentRate.mul(new BN(1000000)).div(RATE_POWER).toNumber() / 1000000 *
     100;
 
   const maxUtil =

@@ -47,6 +47,10 @@ This is an independent verification tool. It is not affiliated with Flash Trade.
 
 **Post-run sanity checks** -- Automated invariant checks: OI summation consistency, bucket totals, utilization cross-validation, borrow rate model verification.
 
+**Trace mode (`--trace <address>`)** -- Full diagnostic trace for a single position. Outputs raw decoded fields, oracle values, custody parameters, borrow state, and all computed risk values including data integrity classification.
+
+**Data report (`--data-report`)** -- Outputs program ID, RPC endpoint statistics, account decode success rates, failure counts by category, oracle staleness counts, and data integrity classification summary.
+
 ---
 
 ## Mathematical Model
@@ -213,6 +217,57 @@ Outputs a structured verification snapshot with raw, scaled, and human-readable 
 npm start -- --audit
 ```
 
+### Trace Mode
+
+Full diagnostic trace for a single position (or highest-leverage position if no address given):
+
+```bash
+# Trace a specific position
+npm start -- --trace <positionAddress>
+
+# Trace highest-leverage position (auto-selected)
+npm start -- --trace
+```
+
+### Data Report
+
+Outputs RPC statistics, decode success rates, and data integrity classification:
+
+```bash
+npm start -- --data-report
+```
+
+### Dashboard
+
+Web-based visualization console (Next.js):
+
+```bash
+# Generate snapshot data
+npm run snapshot
+
+# Start dashboard
+cd dashboard && npm run dev
+```
+
+Open `http://localhost:3000`. The dashboard reads from `dashboard/data/snapshot.json`. Re-run `npm run snapshot` to refresh data.
+
+API endpoints:
+- `GET /api/snapshot` — Full snapshot data
+- `GET /api/trace?position=<address>` — Position trace
+- `GET /api/data-report` — RPC stats and data quality
+
+### JSON Snapshot
+
+Export engine output as JSON:
+
+```bash
+# Default output to dashboard/data/snapshot.json
+npm run snapshot
+
+# Custom output path
+npm start -- --json /path/to/output.json
+```
+
 ### Live Mode
 
 Subscribes to WebSocket account changes for real-time monitoring:
@@ -304,8 +359,31 @@ The Flash Trade core program (`perpetuals-closed.git`) is closed-source. All for
 3. **`price_impact_usd`** -- Production may adjust entry prices based on market impact. This engine uses stored `entryPrice`.
 4. **Unsettled values** -- `unsettled_value_usd` and `unsettled_fees_usd` exist on position accounts but settlement logic is not in the reference implementation.
 5. **No prediction** -- This engine computes current state only. It does not forecast liquidation cascades or price movements.
+6. **Non-atomic snapshot** -- On-chain state (pools, custodies, markets, oracles, positions) is fetched sequentially via RPC. Between fetches, on-chain state can change. The engine mitigates this by skipping positions with unresolved references, but computed metrics reflect a best-effort snapshot, not an atomic point-in-time view.
 
 See [docs/known-limitations.md](docs/known-limitations.md) for complete documentation.
+
+---
+
+## Data Integrity Policy
+
+All computations in this engine are subject to the following constraints:
+
+1. **Live mainnet RPC only.** Every account value (pool, custody, market, position, oracle) is fetched from Solana mainnet via RPC at runtime. No values are cached between runs.
+
+2. **No synthetic data.** No hardcoded prices, no default oracle values, no placeholder accounts. If an oracle returns zero, the computation throws. If an account is missing, the position is excluded and logged.
+
+3. **No default values assumed.** Oracle exponents are read from each custody's oracle account dynamically. Token decimals come from the custody account. Leverage thresholds come from custody pricing parameters. Nothing is inferred or assumed.
+
+4. **Invalid or stale data results in exclusion.** Each position is classified with a `DataIntegrity` status:
+   - `valid` — All inputs verified from live on-chain data.
+   - `stale_oracle` — Oracle `publishTime` exceeds `maxPriceAgeSec`. Position is excluded from liquidation computation.
+   - `incomplete_data` — Missing custody, market, or oracle account. Position is skipped entirely.
+   - `invalid_data` — Corrupted or zero oracle price, zero entry price, or unresolvable market side. Position is skipped with error logged.
+
+5. **Snapshot is non-atomic.** On-chain state is fetched sequentially via RPC. Between fetches, state can change. Computed metrics reflect a best-effort snapshot, not an atomic point-in-time view. Positions with unresolvable cross-references are excluded rather than filled with synthetic values.
+
+6. **Failure is explicit.** Every skipped position is counted and categorized by reason (`zero_size`, `missing_market`, `invalid_side`, `missing_custody`, `missing_oracle`, `computation_error`). The `--data-report` flag outputs the complete failure breakdown. No failures are silently absorbed.
 
 ---
 
@@ -319,6 +397,9 @@ flash-risk-engine/
 │   ├── oracle.ts           Oracle pricing, exit price, trade spread, lock fee
 │   ├── metrics.ts          Aggregated metrics (density, histograms, utilization)
 │   ├── guards.ts           Runtime invariant assertions
+│   ├── snapshot-service.ts   JSON snapshot generator for dashboard
+│   ├── audit.ts            Adversarial audit script (standalone deep trace)
+│   ├── liquidation-proof.ts  Liquidation proof generator (standalone)
 │   ├── types.ts            TypeScript interfaces matching IDL account layouts
 │   ├── constants.ts        Verified precision constants with source references
 │   ├── decoder.ts          Anchor IDL-based account deserialization
@@ -326,6 +407,18 @@ flash-risk-engine/
 │   ├── pool-config.ts      Mainnet pool addresses
 │   └── idl/
 │       └── perpetuals.json IDL (downloaded via setup script)
+├── dashboard/                         Web visualization console (Next.js)
+│   ├── src/
+│   │   ├── app/
+│   │   │   ├── page.tsx               Main dashboard page
+│   │   │   └── api/                   REST API routes
+│   │   │       ├── snapshot/route.ts  GET /api/snapshot
+│   │   │       ├── trace/route.ts     GET /api/trace?position=
+│   │   │       └── data-report/route.ts GET /api/data-report
+│   │   ├── components/                React components
+│   │   └── lib/types.ts               Serializable API types
+│   └── data/
+│       └── snapshot.json              Generated snapshot (gitignored)
 ├── docs/
 │   ├── architecture.md     Data flow and layer separation
 │   ├── mathematical-model.md Full derivations and worked examples

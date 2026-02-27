@@ -58,9 +58,13 @@ function leverageBpsToX(bps: BN): string {
   return `${whole.toString()}.${frac.toString().padStart(4, "0")}x`;
 }
 
-function tokenAmountToUsd(amount: BN, tokenDecimals: number, oraclePrice: BN): BN {
-  if (amount.isZero() || oraclePrice.isZero()) return ZERO;
-  const scaleFactor = new BN(10).pow(new BN(tokenDecimals + 3));
+function tokenAmountToUsd(amount: BN, tokenDecimals: number, oraclePrice: BN, oracleExponent: number): BN {
+  if (amount.isZero()) return ZERO;
+  if (oraclePrice.isZero()) {
+    throw new Error(`tokenAmountToUsd: oracle price is zero. Cannot convert without verified price.`);
+  }
+  const exponentAdjustment = Math.abs(oracleExponent) - 6; // USD_DECIMALS = 6
+  const scaleFactor = new BN(10).pow(new BN(tokenDecimals + exponentAdjustment));
   return amount.mul(oraclePrice).div(scaleFactor);
 }
 
@@ -263,9 +267,10 @@ async function main() {
 
   // Step 2b: Entry price & current price
   const entryPrice = pos.entryPrice.price;
-  const currentPrice = priceRange.minPrice.gt(ZERO)
-    ? priceRange.minPrice.add(priceRange.maxPrice).divn(2)
-    : entryPrice;
+  if (priceRange.minPrice.isZero() && priceRange.maxPrice.isZero()) {
+    throw new Error(`Target oracle returned zero price. Cannot compute without live oracle data.`);
+  }
+  const currentPrice = priceRange.minPrice.add(priceRange.maxPrice).divn(2);
   console.log("  STEP 2b — Entry & Current Price:");
   console.log(`    entry_price (raw)                = ${entryPrice.toString()}`);
   console.log(`    entry_price (human)              = ${bnToOraclePrice(entryPrice)}`);
@@ -277,11 +282,12 @@ async function main() {
   // Source: flash-compute/src/lib.rs → custody_prices[collateral_custody_id]
   //           .get_asset_amount_usd(position.locked_amount, position.locked_decimals)
   const collateralPriceRange = getOraclePriceRange(collateralOracle, collateralCustody.oracle);
-  const collateralPrice = collateralPriceRange.minPrice.gt(ZERO)
-    ? collateralPriceRange.minPrice.add(collateralPriceRange.maxPrice).divn(2)
-    : new BN(1_000_000_000);
+  if (collateralPriceRange.minPrice.isZero() && collateralPriceRange.maxPrice.isZero()) {
+    throw new Error(`Collateral oracle returned zero price. Cannot compute without live oracle data.`);
+  }
+  const collateralPrice = collateralPriceRange.minPrice.add(collateralPriceRange.maxPrice).divn(2);
   const lockedValueUsd = tokenAmountToUsd(
-    pos.lockedAmount, pos.lockedDecimals, collateralPrice
+    pos.lockedAmount, pos.lockedDecimals, collateralPrice, collateralOracle.expo
   );
   console.log("  STEP 2c — Locked Value USD (lockedAmount × COLLATERAL oracle):");
   console.log(`    locked_amount                    = ${pos.lockedAmount.toString()}`);
