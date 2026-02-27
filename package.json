@@ -1,0 +1,40 @@
+{
+  "name": "flash-risk-engine",
+  "version": "1.0.0",
+  "description": "Read-only risk intelligence engine for Flash Trade perpetuals on Solana. Computes leverage, margin, PnL, liquidation prices, and borrow rates from on-chain state.",
+  "main": "src/cli.ts",
+  "scripts": {
+    "setup": "bash scripts/setup.sh",
+    "start": "ts-node src/cli.ts",
+    "audit": "ts-node src/cli.ts --audit",
+    "build": "tsc",
+    "lint": "tsc --noEmit"
+  },
+  "keywords": [
+    "solana",
+    "flash-trade",
+    "perpetuals",
+    "risk-engine",
+    "liquidation",
+    "defi"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/<username>/flash-risk-engine.git"
+  },
+  "dependencies": {
+    "@coral-xyz/anchor": "^0.30.1",
+    "@solana/web3.js": "^1.95.0",
+    "bn.js": "^5.2.1"
+  },
+  "devDependencies": {
+    "@types/bn.js": "^5.1.6",
+    "@types/node": "^20.14.0",
+    "typescript": "^5.5.0",
+    "ts-node": "^10.9.2"
+  },
+  "license": "MIT"
+}
