@@ -1,0 +1,24 @@
+[Unit]
+Description=Flash Risk Engine Snapshot Refresh
+After=network.target
+
+[Service]
+Type=oneshot
+User=fre
+Group=fre
+WorkingDirectory=/opt/flash-risk-engine
+EnvironmentFile=/opt/flash-risk-engine/dashboard/.env.production.local
+ExecStart=/opt/flash-risk-engine/dashboard/scripts/refresh-snapshot.sh
+
+# Security hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/flash-risk-engine/dashboard/data /opt/flash-risk-engine/dashboard/logs
+PrivateTmp=yes
+
+# Timeout: snapshot generation should complete within 3 minutes
+TimeoutStartSec=180
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fre-refresh

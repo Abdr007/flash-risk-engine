@@ -15,9 +15,13 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *,
+  *::before,
+  *::after {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -34,9 +38,33 @@ body {
   border-radius: 4px;
 }
 
+/* Trace panel expand/collapse */
+.trace-content {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition: grid-template-rows 200ms ease-in-out, opacity 150ms ease-in-out 50ms;
+}
+.trace-content[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.trace-content > div {
+  overflow: hidden;
+}
+
 /* Recharts tooltip override */
 .recharts-tooltip-wrapper {
   transition: opacity 100ms ease-in-out !important;
+}
+
+/* Focus-visible for keyboard accessibility */
+*:focus-visible {
+  outline: 1px solid #58a6ff;
+  outline-offset: 2px;
+}
+*:focus:not(:focus-visible) {
+  outline: none;
 }
 
 /* Scrollbar */

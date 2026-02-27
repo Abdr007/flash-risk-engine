@@ -1,5 +1,3 @@
-"use client";
-
 import { memo } from "react";
 import { SnapshotMeta, RpcHealth, DataReport as DataReportType } from "@/lib/types";
 

@@ -1,3 +1,15 @@
 node_modules/
 .next/
 data/snapshot.json
+
+# Environment files with secrets (NOT .env.production.example — that's committed)
+.env.local
+.env.production.local
+.env.development.local
+
+# Build output
+out/
+
+# Logs
+*.log
+logs/

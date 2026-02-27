@@ -1,0 +1,34 @@
+[Unit]
+Description=Flash Risk Engine Dashboard
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=fre
+Group=fre
+WorkingDirectory=/opt/flash-risk-engine/dashboard
+EnvironmentFile=/opt/flash-risk-engine/dashboard/.env.production.local
+ExecStart=/usr/bin/node /opt/flash-risk-engine/dashboard/node_modules/.bin/next start -p 3000
+Restart=on-failure
+RestartSec=10
+
+# Security hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/opt/flash-risk-engine/dashboard/data /opt/flash-risk-engine/dashboard/logs
+PrivateTmp=yes
+
+# Resource limits
+MemoryMax=512M
+CPUQuota=200%
+
+# Logging
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=fre-dashboard
+
+[Install]
+WantedBy=multi-user.target

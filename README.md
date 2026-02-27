@@ -245,8 +245,11 @@ Web-based visualization console (Next.js):
 # Generate snapshot data
 npm run snapshot
 
-# Start dashboard
+# Start dashboard (development)
 cd dashboard && npm run dev
+
+# Start dashboard (production)
+cd dashboard && ./scripts/start-production.sh
 ```
 
 Open `http://localhost:3000`. The dashboard reads from `dashboard/data/snapshot.json`. Re-run `npm run snapshot` to refresh data.
@@ -255,6 +258,10 @@ API endpoints:
 - `GET /api/snapshot` — Full snapshot data
 - `GET /api/trace?position=<address>` — Position trace
 - `GET /api/data-report` — RPC stats and data quality
+- `GET /api/health` — Health check, snapshot age, memory usage
+- `POST /api/refresh` — Protected snapshot regeneration (requires `Authorization: Bearer <API_SECRET>`)
+
+Production deployment guide: [`dashboard/DEPLOYMENT.md`](dashboard/DEPLOYMENT.md)
 
 ### JSON Snapshot
 
@@ -414,11 +421,25 @@ flash-risk-engine/
 │   │   │   └── api/                   REST API routes
 │   │   │       ├── snapshot/route.ts  GET /api/snapshot
 │   │   │       ├── trace/route.ts     GET /api/trace?position=
-│   │   │       └── data-report/route.ts GET /api/data-report
+│   │   │       ├── data-report/route.ts GET /api/data-report
+│   │   │       ├── health/route.ts    GET /api/health
+│   │   │       └── refresh/route.ts   POST /api/refresh (protected)
+│   │   ├── middleware.ts              Rate limiting, request logging
 │   │   ├── components/                React components
-│   │   └── lib/types.ts               Serializable API types
-│   └── data/
-│       └── snapshot.json              Generated snapshot (gitignored)
+│   │   └── lib/
+│   │       ├── types.ts               Serializable API types
+│   │       └── env.ts                 Server-side environment validation
+│   ├── scripts/
+│   │   ├── start-production.sh        Production startup script
+│   │   ├── refresh-snapshot.sh        Cron-compatible snapshot refresh
+│   │   ├── load-test.sh               Concurrent load simulation
+│   │   ├── fre-dashboard.service      systemd unit (dashboard server)
+│   │   ├── fre-refresh.service        systemd unit (snapshot refresh)
+│   │   └── fre-refresh.timer          systemd timer (5-min interval)
+│   ├── data/
+│   │   └── snapshot.json              Generated snapshot (gitignored)
+│   ├── DEPLOYMENT.md                  Production deployment guide
+│   └── .env.production.example        Environment variable template
 ├── docs/
 │   ├── architecture.md     Data flow and layer separation
 │   ├── mathematical-model.md Full derivations and worked examples

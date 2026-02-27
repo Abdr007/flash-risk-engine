@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import dynamic from "next/dynamic";
 import Header from "@/components/Header";
 import GlobalSummary from "@/components/GlobalSummary";
@@ -27,10 +27,15 @@ export default function DashboardPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const scrollRef = useRef<number>(0);
 
   const fetchData = useCallback(async (isRefresh = false) => {
-    if (isRefresh) setRefreshing(true);
-    else setLoading(true);
+    if (isRefresh) {
+      scrollRef.current = window.scrollY;
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
 
     try {
       const res = await fetch("/api/snapshot");
@@ -48,6 +53,11 @@ export default function DashboardPage() {
     } finally {
       setLoading(false);
       setRefreshing(false);
+      if (isRefresh) {
+        requestAnimationFrame(() => {
+          window.scrollTo(0, scrollRef.current);
+        });
+      }
     }
   }, []);
 
@@ -105,13 +115,13 @@ export default function DashboardPage() {
       <main className="max-w-[1440px] mx-auto px-4 pt-14 pb-8 space-y-6">
         {/* Refresh bar */}
         <div className="flex items-center justify-between pt-2">
-          <div className="text-text-muted text-[10px]">
+          <div className="text-text-muted text-[10px] tabular-nums">
             Snapshot: {snapshot.meta.durationMs.toLocaleString()}ms &middot; {snapshot.summary.totalPositions} positions
           </div>
           <button
             onClick={() => fetchData(true)}
             disabled={refreshing}
-            className="px-3 py-1 bg-surface-2 border border-border rounded text-[10px] text-text-secondary transition-all duration-hover hover:bg-surface-3 hover:text-text-primary active:scale-95 active:transition-transform active:duration-press disabled:opacity-40 focus:outline-none focus:ring-1 focus:ring-accent-blue/40"
+            className="px-3 py-1 bg-surface-2 border border-border rounded text-[10px] text-text-secondary transition-all duration-hover ease-in-out hover:bg-surface-3 hover:text-text-primary active:scale-95 active:duration-press disabled:opacity-40 disabled:pointer-events-none"
           >
             {refreshing ? "Refreshing..." : "Refresh"}
           </button>
@@ -120,7 +130,7 @@ export default function DashboardPage() {
         {/* Section 1: Global Summary */}
         <GlobalSummary summary={snapshot.summary} />
 
-        {/* Section 2 & 3: Charts */}
+        {/* Section 2 & 3: Charts — fixed height prevents CLS */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <LiquidationDensityChart data={snapshot.liquidationDensity} />
           <LeverageDistributionChart data={snapshot.leverageDistribution} />

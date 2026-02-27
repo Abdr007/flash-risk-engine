@@ -2,11 +2,18 @@
   "name": "flash-risk-dashboard",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=18.0.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "typecheck": "tsc --noEmit",
+    "production": "./scripts/start-production.sh",
+    "refresh": "./scripts/refresh-snapshot.sh",
+    "health": "curl -s http://localhost:${PORT:-3000}/api/health | node -e \"process.stdin.resume(); process.stdin.on('data', d => { const h = JSON.parse(d); console.log(h.status === 'ok' ? '✓ Healthy' : '✗ ' + h.status, '|', h.snapshotAgeSeconds + 's ago', '|', h.totalPositions + ' positions'); })\""
   },
   "dependencies": {
     "next": "^14.2.0",

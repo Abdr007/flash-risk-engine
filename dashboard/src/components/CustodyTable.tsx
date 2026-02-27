@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, useMemo } from "react";
+import { memo, useState, useMemo, useCallback } from "react";
 import { CustodyUtilization } from "@/lib/types";
 
 interface Props {
@@ -27,31 +27,16 @@ function CustodyTableInner({ data }: Props) {
     });
   }, [data, sortKey, sortDir]);
 
-  function handleSort(key: SortKey) {
-    if (sortKey === key) {
-      setSortDir(sortDir === "asc" ? "desc" : "asc");
-    } else {
-      setSortKey(key);
+  const handleSort = useCallback((key: SortKey) => {
+    setSortKey((prev) => {
+      if (prev === key) {
+        setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+        return prev;
+      }
       setSortDir("desc");
-    }
-  }
-
-  function SortHeader({ label, k }: { label: string; k: SortKey }) {
-    const active = sortKey === k;
-    return (
-      <th
-        className="text-left px-3 py-2 text-text-muted text-xs font-normal cursor-pointer select-none transition-colors duration-hover hover:text-text-secondary"
-        onClick={() => handleSort(k)}
-      >
-        {label}
-        {active && (
-          <span className="ml-1 text-text-secondary">
-            {sortDir === "asc" ? "\u2191" : "\u2193"}
-          </span>
-        )}
-      </th>
-    );
-  }
+      return key;
+    });
+  }, []);
 
   return (
     <section className="bg-surface-1 border border-border rounded-card overflow-hidden">
@@ -61,20 +46,20 @@ function CustodyTableInner({ data }: Props) {
         </h2>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="sticky top-0 bg-surface-1 border-b border-border">
+        <table className="w-full text-xs" style={{ tableLayout: "fixed" }}>
+          <thead className="sticky top-0 bg-surface-1 border-b border-border z-10">
             <tr>
-              <SortHeader label="Asset" k="symbol" />
-              <SortHeader label="Utilization" k="utilization" />
-              <th className="text-left px-3 py-2 text-text-muted text-xs font-normal">
+              <SortHeader label="Asset" k="symbol" activeKey={sortKey} dir={sortDir} onSort={handleSort} width="12%" />
+              <SortHeader label="Utilization" k="utilization" activeKey={sortKey} dir={sortDir} onSort={handleSort} width="14%" />
+              <th className="text-left px-3 py-2 text-text-muted text-xs font-normal" style={{ width: "12%" }}>
                 Optimal
               </th>
-              <SortHeader label="Rate/h" k="currentRatePerHour" />
-              <SortHeader label="Max Leverage" k="maxLeverage" />
-              <th className="text-left px-3 py-2 text-text-muted text-xs font-normal">
+              <SortHeader label="Rate/h" k="currentRatePerHour" activeKey={sortKey} dir={sortDir} onSort={handleSort} width="14%" />
+              <SortHeader label="Max Leverage" k="maxLeverage" activeKey={sortKey} dir={sortDir} onSort={handleSort} width="14%" />
+              <th className="text-left px-3 py-2 text-text-muted text-xs font-normal" style={{ width: "20%" }}>
                 Locked / Owned
               </th>
-              <SortHeader label="Distance" k="distanceToOptimal" />
+              <SortHeader label="Distance" k="distanceToOptimal" activeKey={sortKey} dir={sortDir} onSort={handleSort} width="14%" />
             </tr>
           </thead>
           <tbody>
@@ -83,7 +68,7 @@ function CustodyTableInner({ data }: Props) {
               return (
                 <tr
                   key={row.symbol}
-                  className={`border-b border-border-subtle transition-colors duration-hover hover:bg-surface-2 ${
+                  className={`border-b border-border-subtle transition-colors duration-hover ease-in-out hover:bg-surface-2 ${
                     overOptimal ? "bg-surface-2/50" : ""
                   }`}
                 >
@@ -120,6 +105,40 @@ function CustodyTableInner({ data }: Props) {
         </table>
       </div>
     </section>
+  );
+}
+
+function SortHeader({
+  label,
+  k,
+  activeKey,
+  dir,
+  onSort,
+  width,
+}: {
+  label: string;
+  k: SortKey;
+  activeKey: SortKey;
+  dir: SortDir;
+  onSort: (k: SortKey) => void;
+  width: string;
+}) {
+  const active = activeKey === k;
+  return (
+    <th
+      className="text-left px-3 py-2 text-text-muted text-xs font-normal cursor-pointer select-none transition-colors duration-hover ease-in-out hover:text-text-secondary"
+      style={{ width }}
+      onClick={() => onSort(k)}
+      role="columnheader"
+      aria-sort={active ? (dir === "asc" ? "ascending" : "descending") : "none"}
+    >
+      {label}
+      {active && (
+        <span className="ml-1 text-text-secondary">
+          {dir === "asc" ? "\u2191" : "\u2193"}
+        </span>
+      )}
+    </th>
   );
 }
 

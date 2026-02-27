@@ -1,5 +1,3 @@
-"use client";
-
 import { memo } from "react";
 import { SnapshotSummary } from "@/lib/types";
 import SummaryCard from "./SummaryCard";

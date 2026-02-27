@@ -1,5 +1,3 @@
-"use client";
-
 import { SnapshotMeta, RpcHealth } from "@/lib/types";
 
 interface HeaderProps {
@@ -15,7 +13,7 @@ export default function Header({ meta, rpcHealth }: HeaderProps) {
           <h1 className="text-text-primary text-sm font-medium tracking-tight">
             Flash Risk Engine
           </h1>
-          <span className="text-text-muted text-xs">
+          <span className="text-text-muted text-xs hidden sm:inline">
             Independent On-Chain Risk Intelligence
           </span>
         </div>
@@ -23,13 +21,13 @@ export default function Header({ meta, rpcHealth }: HeaderProps) {
         <div className="flex items-center gap-4 text-xs">
           {meta && (
             <>
-              <div className="text-text-muted">
+              <div className="text-text-muted tabular-nums hidden md:block">
                 Slot{" "}
                 <span className="text-text-secondary font-medium">
                   {meta.slot.toLocaleString()}
                 </span>
               </div>
-              <div className="text-text-muted">
+              <div className="text-text-muted tabular-nums hidden lg:block">
                 {new Date(meta.timestamp).toISOString().replace("T", " ").slice(0, 19)} UTC
               </div>
               <span className="px-1.5 py-0.5 bg-surface-2 border border-border rounded text-text-secondary text-[10px] uppercase tracking-wider">
@@ -47,10 +45,10 @@ export default function Header({ meta, rpcHealth }: HeaderProps) {
                 />
                 <span className="text-text-secondary">RPC {rpcHealth.status}</span>
               </div>
-              <span className="text-text-muted">
+              <span className="text-text-muted tabular-nums hidden md:inline">
                 Err {rpcHealth.errorRate.toFixed(1)}%
               </span>
-              <span className="text-text-muted">
+              <span className="text-text-muted tabular-nums hidden md:inline">
                 Fetch {rpcHealth.fetchConsistency.toFixed(1)}%
               </span>
             </>

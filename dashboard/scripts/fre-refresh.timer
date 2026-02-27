@@ -1,0 +1,15 @@
+[Unit]
+Description=Flash Risk Engine Snapshot Refresh Timer
+
+[Timer]
+# Run every 5 minutes
+OnBootSec=30
+OnUnitActiveSec=5min
+
+# Randomize within 30 seconds to avoid RPC burst
+RandomizedDelaySec=30
+
+Persistent=true
+
+[Install]
+WantedBy=timers.target
